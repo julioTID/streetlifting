@@ -179,6 +179,24 @@
   .warnbar{ margin:0 0 14px; padding:10px 12px; border:1px solid var(--gold); border-radius:3px; font-size:12px; line-height:1.5; color:var(--text); }
   .boline{ margin:10px 0 0; padding:10px 12px; background:var(--surface-2); border-radius:3px; font-size:13px; line-height:1.6; color:var(--text-muted); }
   .boline b{ font:600 24px/1.1 "Barlow Condensed",sans-serif; color:var(--text); }
+  .painbox{ background:var(--surface); border:1px solid var(--line); border-left:3px solid var(--gold); border-radius:3px; padding:12px 14px; margin-bottom:12px; }
+  .painhead{ display:flex; align-items:center; gap:10px; }
+  .painttl{ flex:1; font:600 20px/1.15 "Barlow Condensed",sans-serif; }
+  .painempty{ margin:6px 0 0; font-size:12px; line-height:1.5; color:var(--text-muted); }
+  .painrow{ display:flex; align-items:center; gap:6px; padding:7px 0 0; margin-top:7px; border-top:1px solid var(--line); }
+  .painlbl{ flex:1; font-size:14px; }
+  .painval{ font:600 20px/1 "Barlow Condensed",sans-serif; color:var(--text-muted); min-width:44px; text-align:right; margin-right:4px; }
+  .painval.mid, .vbtn.mid.on{ color:var(--gold); }
+  .painval.hi, .vbtn.hi.on{ color:var(--iron); }
+  .zchips{ display:flex; flex-wrap:wrap; gap:6px; }
+  .zchip{ font-size:14px; padding:7px 11px; border-radius:999px; border:1px solid var(--line); background:var(--surface-2); color:var(--text); cursor:pointer; }
+  .zchip.on{ background:var(--iron); border-color:var(--iron); color:#fff; }
+  .vgrid{ display:grid; grid-template-columns:repeat(6,1fr); gap:6px; }
+  .vbtn{ font:600 18px/1 "Barlow Condensed",sans-serif; padding:10px 0; border-radius:3px; border:1px solid var(--line); background:var(--surface-2); color:var(--text); cursor:pointer; }
+  .vbtn.on{ border-color:currentColor; box-shadow:inset 0 0 0 2px currentColor; }
+  .pzrow{ display:flex; gap:6px; margin-bottom:6px; }
+  .pzrow input{ flex:1; min-width:0; font:500 15px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; color:var(--text);
+    background:var(--surface-2); border:1px solid var(--line); border-radius:3px; padding:8px; }
   .xbtn{ width:30px; height:34px; border:1px solid var(--line); background:var(--surface-2); color:var(--text-muted);
     border-radius:3px; cursor:pointer; font-size:14px; padding:0; }
   .xbtn:disabled{ opacity:.3; cursor:default; }
@@ -242,7 +260,10 @@
    ===================================================================== */
 
 const PK = { PROFILE:'key', EXERCISES:'exercise_id', ROUTINES:'routine_id', ROUTINE_DAYS:'day_id',
-  ROUTINE_EXERCISES:'rex_id', SESSIONS:'session_id', SETS:'set_id', BODY_METRICS:'metric_id', GOALS:'goal_id' };
+  ROUTINE_EXERCISES:'rex_id', SESSIONS:'session_id', SETS:'set_id', BODY_METRICS:'metric_id', GOALS:'goal_id', PAIN:'pain_id' };
+const DEFAULT_PAIN_ZONES = ['Cuello', 'Hombro', 'Codo', 'Muñeca', 'Espalda alta', 'Espalda baja', 'Cadera', 'Rodilla', 'Tobillo'];
+const PAIN_SIDES = [['', 'Sin lado'], ['izq', 'Izquierdo'], ['der', 'Derecho'], ['ambos', 'Ambos']];
+const PAIN_MOMENTS = [['antes', 'Antes de entrenar'], ['durante', 'Durante'], ['despues', 'Después']];
 const REX = 'ROUTINE_EXERCISES';
 const MAIN_LIFTS = [['back_squat','Sentadilla', null], ['weighted_pullup','Dominada +', null], ['weighted_dip','Fondo +', null], ['muscle_up','Muscle up +', 0]];
 function mainMax(id) { const v = refMax(id); if (v != null) return v; const m = MAIN_LIFTS.find((x) => x[0] === id); return m ? m[2] : null; }
@@ -586,15 +607,21 @@ async function api(action, payload, keepalive) {
 }
 const isNetErr = (e) => !e.kind;
 
-const OLD_SERVER_MSG = 'Tu script de Google es la versión 1 y no tiene columnas para EMOM, clusters y formato de prescripción. Esos datos quedan guardados en el teléfono: actualizá Code.gs a la versión 2 (Implementar → Gestionar implementaciones → nueva versión) y tocá "Sincronizar ahora".';
-const serverIsOld = () => db.meta.apiVersion != null && db.meta.apiVersion < 2;
-function needsV2(e) { const f = V2_FIELDS[e.table]; return !!f && f.some((k) => e.row[k] != null && e.row[k] !== ''); }
+const REQUIRED_API = 3;
+const OLD_SERVER_MSG = 'Tu script de Google está desactualizado y no tiene dónde guardar algunos datos (molestias, EMOM o clusters). Quedan guardados en el teléfono: actualizá Code.gs a la versión ' + REQUIRED_API + ' (Implementar → Gestionar implementaciones → nueva versión) y tocá "Sincronizar ahora".';
+const serverBelow = (n) => db.meta.apiVersion != null && db.meta.apiVersion < n;
+const serverIsOld = () => serverBelow(REQUIRED_API);
+/* Versión mínima del script que puede guardar este cambio sin perder datos. */
+function neededVersion(e) {
+  if (e.table === 'PAIN') return 3;
+  const f = V2_FIELDS[e.table]; return f && f.some((k) => e.row[k] != null && e.row[k] !== '') ? 2 : 1;
+}
 async function pushNow(keepalive) {
   clearTimeout(syncState.timer);
   if (!db.config.apiUrl) return;
   if (syncState.inFlight) { syncState.again = true; return; }
   let entries = Object.values(db.outbox); let held = [];
-  if (serverIsOld()) { held = entries.filter(needsV2); entries = entries.filter((e) => !needsV2(e)); }
+  if (db.meta.apiVersion != null) { held = entries.filter((e) => serverBelow(neededVersion(e))); entries = entries.filter((e) => !serverBelow(neededVersion(e))); }
   if (!entries.length) { if (held.length) { syncState.lastError = OLD_SERVER_MSG; setSync('error'); } else setSync('synced'); return; }
   syncState.inFlight = true; setSync('syncing');
   try {
@@ -604,7 +631,7 @@ async function pushNow(keepalive) {
       applyResult(chunk, res);
     }
     db.meta.lastSyncAt = new Date().toISOString(); syncState.lastError = null; saveCritical();
-    if (held.length && serverIsOld()) { syncState.lastError = OLD_SERVER_MSG; setSync('error'); }
+    if (held.some((e) => serverBelow(neededVersion(e)))) { syncState.lastError = OLD_SERVER_MSG; setSync('error'); }
     else { setSync(pendingCount() ? 'pending' : 'synced'); if (held.length) syncState.again = true; }
   } catch (e) {
     syncState.lastError = isNetErr(e) ? 'Sin conexión. Los cambios quedan guardados en el teléfono.' : e.message;
@@ -654,6 +681,35 @@ async function pull() {
     setSync(isNetErr(e) && pendingCount() ? 'pending' : 'error');
     return false;
   }
+}
+
+/* ============================ MOLESTIAS ============================ */
+/* Zonas: editables, guardadas en PROFILE "pain_zones". Cada registro guarda el nombre de la zona tal cual,
+   así renombrar o quitar una zona no cambia lo ya registrado. */
+function painZones() { const v = profile('pain_zones'); return v == null ? DEFAULT_PAIN_ZONES.slice() : String(v).split('|').map((x) => x.trim()).filter(Boolean); }
+function savePainZones(list) {
+  const clean = [];
+  list.forEach((z) => { z = String(z == null ? '' : z).replace(/\|/g, '/').replace(/\s+/g, ' ').trim(); if (z && !clean.some((c) => normName(c) === normName(z))) clean.push(z); });
+  put('PROFILE', { key: 'pain_zones', value: clean.join('|') }); changed(false);
+}
+function painOf(sid) { return rows('PAIN').filter((x) => x.session_id === sid && x.value != null).sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '')); }
+function painLabel(x) { return x.zone + (x.side === 'izq' ? ' izq.' : x.side === 'der' ? ' der.' : x.side === 'ambos' ? ' (ambos lados)' : ''); }
+const momentTxt = (m) => (m === 'durante' ? 'durante' : m === 'despues' ? 'después' : 'antes');
+function painTxt(x) { return painLabel(x) + ' ' + fmt(x.value) + '/10 ' + momentTxt(x.moment); }
+function painPanel(s) {
+  const list = s ? painOf(s.session_id) : [];
+  let h = '<div class="painbox"><div class="painhead"><span class="painttl">Molestias <span class="pct">(opcional)</span></span><button class="btn sm ghost" data-act="pain-add">+ Molestia</button></div>';
+  if (!list.length) h += '<p class="painempty">Sin registrar. Si algo molesta, cargalo antes de la primera serie (0 = nada, 10 = máximo).</p>';
+  else h += list.map((x) => '<div class="painrow"><span class="painlbl">' + esc(painLabel(x)) + ' <span class="pct">· ' + momentTxt(x.moment) + '</span></span>' +
+    '<span class="painval' + (x.value >= 6 ? ' hi' : x.value >= 3 ? ' mid' : '') + '">' + fmt(x.value) + '/10</span>' +
+    '<button class="xbtn" data-act="pain-edit" data-id="' + esc(x.pain_id) + '" aria-label="Editar molestia">✎</button>' +
+    '<button class="xbtn" data-act="pain-del" data-id="' + esc(x.pain_id) + '" aria-label="Borrar molestia">✕</button></div>').join('');
+  return h + '</div>';
+}
+function readPainForm() {
+  const m = ui.modal; if (!m || m.type !== 'pain') return;
+  const sd = document.getElementById('f-pside'), mo = document.getElementById('f-pmoment'), nz = document.getElementById('f-pnew');
+  if (sd) m.side = sd.value; if (mo) m.moment = mo.value; if (nz) m.newZone = nz.value;
 }
 
 /* ============================ ACCIONES DE DOMINIO ============================ */
@@ -862,7 +918,7 @@ function parseImport(text) {
     const cur = db.tables[REX][r.rex_id];
     if (cur && day) { const cd = db.tables.ROUTINE_DAYS[cur.day_id]; if (cd && cd.routine_id !== day.routine_id) E(tag + 'ese ID ya lo usa otra rutina. Cada bloque necesita IDs nuevos.'); }
   });
-  if (serverIsOld() && (out.ROUTINE_EXERCISES || []).some((r) => r.format)) warnings.push('Este bloque trae EMOM: las prescripciones se ven en la app, pero no se van a guardar en el Sheet hasta que actualices Code.gs a la versión 2.');
+  if (serverBelow(2) && (out.ROUTINE_EXERCISES || []).some((r) => r.format)) warnings.push('Este bloque trae EMOM: las prescripciones se ven en la app, pero no se van a guardar en el Sheet hasta que actualices Code.gs a la versión 2.');
   if ((out.ROUTINES || []).length && !(out.ROUTINES || []).some((r) => r.status === 'active')) warnings.push('Ninguna rutina viene como "active": se importa, pero no se va a mostrar.');
   if (errors.length) return { error: errors, warnings };
   /* Bloque completo de una rutina que ya existe (fila de ROUTINES + sus días): lo que no venga en el bloque se quita.
@@ -1018,6 +1074,7 @@ function buildSummary() {
   sess.forEach((s) => {
     const d = db.tables.ROUTINE_DAYS[s.day_id];
     L.push(s.date + ' · S' + s.week + ' · ' + (d ? d.name : 'Sesión libre') + (s.finished_at ? '' : ' (sin finalizar)'));
+    const pn = painOf(s.session_id); L.push('  Molestias: ' + (pn.length ? pn.map(painTxt).join(' · ') : 'sin registrar'));
     const groups = {}; setsOf(s.session_id).forEach((x) => { const k = (x.rex_id || '') + '|' + x.exercise_id; (groups[k] = groups[k] || []).push(x); });
     Object.values(groups).forEach((g) => {
       const rex = g[0].rex_id ? db.tables[REX][g[0].rex_id] : null; const ex = exercise(g[0].exercise_id); const mode = ex ? ex.load_mode : '';
@@ -1029,6 +1086,11 @@ function buildSummary() {
     });
     if (s.notes) L.push('  Notas: ' + s.notes);
   });
+  const byZone = {};
+  sess.forEach((s) => painOf(s.session_id).forEach((x) => { const k = painLabel(x); (byZone[k] = byZone[k] || []).push(s.date + ' ' + fmt(x.value) + '/10 ' + momentTxt(x.moment)); }));
+  L.push(''); L.push('MOLESTIAS POR ZONA (últimas 8 semanas; escala 0-10; "sin registrar" no equivale a 0)');
+  const zk = Object.keys(byZone).sort((a, b) => a.localeCompare(b, 'es'));
+  if (!zk.length) L.push('  (ninguna registrada)'); else zk.forEach((k) => L.push('  ' + k + ': ' + byZone[k].join(' · ')));
   L.push(''); L.push('MEJOR e1RM POR EJERCICIO (Epley con reps + RIR; solo series con RIR ≤ ' + E1RM_MAX_RIR + '; dominada, fondo y muscle up sobre carga total)');
   rows('EXERCISES').forEach((ex) => {
     let best = null; historyOf(ex.exercise_id).forEach((g) => g.sets.forEach((x) => { const v = e1rm(x, ex.exercise_id, g.ses.date); if (v != null && (!best || v > best.v)) best = { v, d: g.ses.date }; }));
@@ -1051,7 +1113,7 @@ function buildSummary() {
 
 /* ============================ VISTAS ============================ */
 function pillHtml() { return '<button id="syncpill" class="pill ' + syncState.state + '" data-act="syncinfo">' + SYNC_LABEL[syncState.state] + '</button>'; }
-function oldServerBar() { return serverIsOld() ? '<p class="warnbar">Actualizá el script de Google (Code.gs) a la versión 2 para que los EMOM, clusters y formatos de prescripción se guarden en tu Sheet. Hasta entonces quedan guardados en el teléfono.</p>' : ''; }
+function oldServerBar() { return serverIsOld() ? '<p class="warnbar">Actualizá el script de Google (Code.gs) a la versión ' + REQUIRED_API + ' para que las molestias' + (serverBelow(2) ? ', los EMOM y los clusters' : '') + ' se guarden en tu Sheet. Hasta entonces quedan guardados en el teléfono.</p>' : ''; }
 function topbar() {
   return '<div class="topbar">' + pillHtml() + '<div class="topnav">' +
     '<button class="navbtn" data-act="go" data-view="library">Ejercicios</button>' +
@@ -1169,6 +1231,7 @@ function viewSession() {
   let h = backbar('home') + '<p class="eyebrow">Semana ' + w + ' · Día ' + d.day_index + '</p><h2 class="vtitle">' + esc(d.name) + '</h2>' +
     '<div class="row2"><label class="field">Fecha<input type="date" data-sessfield="date" value="' + esc(s ? s.date : todayLocal()) + '"></label>' +
     '<div class="field">Estado<span class="statetxt">' + (done ? 'Finalizado' : s ? 'En curso' : 'Sin empezar') + '</span></div></div>';
+  h += painPanel(s);
   rexs.forEach((r) => { h += blockHtml(r, sets.filter((x) => x.rex_id === r.rex_id), key, s); });
   const rexIds = new Set(rexs.map((r) => r.rex_id)); const groups = {}; const order = [];
   sets.filter((x) => !rexIds.has(x.rex_id)).forEach((x) => { const k = x.rex_id ? 'r:' + x.rex_id : 'x:' + x.exercise_id; if (!groups[k]) { groups[k] = []; order.push(k); } groups[k].push(x); });
@@ -1305,6 +1368,10 @@ function viewSettings() {
     h += '<div class="panel"><h3>Sincronización</h3><p class="note">Estado: ' + SYNC_LABEL[syncState.state] + '<br>Cambios pendientes: ' + pendingCount() +
       '<br>Última sincronización: ' + (db.meta.lastSyncAt || db.meta.lastPullAt ? new Date(db.meta.lastSyncAt > (db.meta.lastPullAt || '') ? db.meta.lastSyncAt : db.meta.lastPullAt).toLocaleString('es-AR') : 'nunca') +
       (syncState.lastError ? '<br>Último error: ' + esc(syncState.lastError) : '') + '</p><button class="btn block" data-act="syncnow">Sincronizar ahora</button></div>' +
+      '<div class="panel"><h3>Zonas de molestias</h3><p class="note">Las que aparecen al registrar una molestia. Cambiar un nombre o quitar una zona no modifica lo que ya registraste.</p>' +
+      painZones().map((z, i) => '<div class="pzrow"><input type="text" data-pz="' + i + '" value="' + esc(z) + '" aria-label="Zona ' + (i + 1) + '"><button class="xbtn" data-act="pz-del" data-i="' + i + '" aria-label="Quitar ' + esc(z) + '">✕</button></div>').join('') +
+      '<div class="pzrow"><input id="f-pz-add" type="text" placeholder="Nueva zona, ej.: Antebrazo" autocomplete="off"><button class="btn sm" data-act="pz-add">Agregar</button></div>' +
+      '<button class="btn sm ghost" data-act="pz-reset" style="margin-top:4px">Volver a agregar las clásicas</button></div>' +
       '<div class="panel"><h3>Peso corporal</h3><p class="note">' + (bodyweight() != null ? 'Último: ' + fmt(bodyweight()) + ' kg (' + fmtDate(normDate(weightLog().slice(-1)[0].date)) + ') · ' + weightLog().length + ' registros' : 'Sin registros todavía.') + '</p><button class="btn block" data-act="bw">Registrar peso</button></div>' +
       '<div class="panel"><h3>Claude</h3><p class="note">Copiá tu historial reciente para pegarlo en el chat y que Claude evalúe tu evolución o arme el próximo bloque.</p><button class="btn block" data-act="export">Copiar resumen para Claude</button></div>' +
       '<div class="panel"><h3>Revisar datos</h3><p class="note">Busca datos sueltos (importaciones fallidas, duplicados) y los ordena desde la app. Nunca hace falta editar el Sheet a mano.</p><button class="btn block" data-act="check-data">Revisar datos</button></div>' +
@@ -1435,6 +1502,17 @@ function modalHtml(m) {
     if (m.plan.notes.length) h += '<p class="msg">Para tu información:</p><ul class="msglist">' + m.plan.notes.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>';
     return h + '<div class="sheetbtns">' + (m.type === 'repair' && !m.done && items.length ? '<button class="btn ghost" data-act="close-modal">Ahora no</button><button class="btn primary" data-act="apply-repair">Ordenar</button>' : '<button class="btn primary" data-act="close-modal">Listo</button>') + '</div>';
   }
+  if (m.type === 'pain') {
+    const zones = painZones(); if (m.zone && zones.indexOf(m.zone) === -1) zones.push(m.zone);
+    return '<h3>' + (m.painId ? 'Editar molestia' : 'Molestia') + '</h3>' +
+      '<p class="eyebrow">Zona</p><div class="zchips">' + zones.map((z) => '<button class="zchip' + (m.zone === z && !String(m.newZone || '').trim() ? ' on' : '') + '" data-act="pain-zone" data-z="' + esc(z) + '">' + esc(z) + '</button>').join('') + '</div>' +
+      '<label class="field" style="margin-top:10px">Otra zona (se agrega a tu lista)<input id="f-pnew" type="text" autocomplete="off" value="' + esc(m.newZone || '') + '" placeholder="Ej.: Antebrazo"></label>' +
+      '<div class="row2"><label class="field">Lado<select id="f-pside">' + options(PAIN_SIDES, m.side || '') + '</select></label>' +
+      '<label class="field">Momento<select id="f-pmoment">' + options(PAIN_MOMENTS, m.moment || 'antes') + '</select></label></div>' +
+      '<p class="eyebrow">Intensidad (0 = nada · 10 = máximo)</p><div class="vgrid">' + range(11).map((i) => { const v = i - 1; return '<button class="vbtn' + (m.value === v ? ' on' : '') + (v >= 6 ? ' hi' : v >= 3 ? ' mid' : '') + '" data-act="pain-val" data-v="' + v + '" aria-label="' + v + ' de 10">' + v + '</button>'; }).join('') + '</div>' +
+      (m.err ? '<p class="msg err">' + esc(m.err) + '</p>' : '') +
+      '<div class="sheetbtns" style="margin-top:14px"><button class="btn ghost" data-act="close-modal">Cancelar</button><button class="btn primary" data-act="pain-save">Guardar</button></div>';
+  }
   if (m.type === 'backoff') {
     const added = isAdded(m.exId);
     return '<h3>Back-off · ' + esc(exName(m.exId)) + '</h3>' +
@@ -1513,6 +1591,27 @@ document.addEventListener('click', async (e) => {
     case 'ex': ui.prevView = ui.view === 'exercise' ? ui.prevView : ui.view; ui.exId = d.id; go('exercise'); break;
     case 'add-set': addSet(d.rex || null, d.ex); render(); break;
     case 'del-set': softDelete('SETS', d.id); changed(false); render(); break;
+    case 'pain-add': openModal({ type: 'pain', zone: null, side: '', moment: 'antes', value: null, newZone: '' }); break;
+    case 'pain-edit': { const x = db.tables.PAIN[d.id]; if (!x) return; openModal({ type: 'pain', painId: x.pain_id, zone: x.zone, side: x.side || '', moment: x.moment || 'antes', value: x.value, newZone: '' }); break; }
+    case 'pain-del': softDelete('PAIN', d.id); changed(false); render(); break;
+    case 'pain-zone': readPainForm(); ui.modal.zone = d.z; ui.modal.newZone = ''; ui.modal.err = null; renderModal(); break;
+    case 'pain-val': readPainForm(); ui.modal.value = +d.v; ui.modal.err = null; renderModal(); break;
+    case 'pain-save': {
+      readPainForm(); const m = ui.modal;
+      const zone = String(m.newZone || '').replace(/\|/g, '/').replace(/\s+/g, ' ').trim() || m.zone;
+      if (!zone) { m.err = 'Elegí una zona.'; renderModal(); return; }
+      if (m.value == null) { m.err = 'Elegí la intensidad de 0 a 10.'; renderModal(); return; }
+      const zones = painZones(); if (!zones.some((z) => normName(z) === normName(zone))) savePainZones(zones.concat(zone));
+      const s = ensureSession(ui.sess.dayId, ui.sess.w);
+      const same = rows('PAIN').find((x) => x.session_id === s.session_id && x.pain_id !== m.painId && normName(x.zone) === normName(zone) && (x.side || '') === (m.side || '') && (x.moment || 'antes') === (m.moment || 'antes'));
+      const id = m.painId || (same && same.pain_id) || uid('pain');
+      put('PAIN', { pain_id: id, session_id: s.session_id, zone, side: m.side || null, moment: m.moment || 'antes', value: m.value, notes: null });
+      if (m.painId && same) softDelete('PAIN', same.pain_id);
+      changed(false); closeModal(); render(); break;
+    }
+    case 'pz-add': { const v = val('f-pz-add'); if (!v.trim()) return; savePainZones(painZones().concat(v)); render(); break; }
+    case 'pz-del': { const list = painZones(); list.splice(+d.i, 1); savePainZones(list); render(); break; }
+    case 'pz-reset': savePainZones(DEFAULT_PAIN_ZONES.concat(painZones())); render(); break;
     case 'backoff': {
       const s = sessionFor(ui.sess.dayId, ui.sess.w); const rex = d.rex ? db.tables[REX][d.rex] : null;
       const top = s ? topSetFor(s.session_id, d.ex) : null;
@@ -1692,6 +1791,7 @@ document.addEventListener('change', (e) => {
     const s = ensureSession(ui.sess.dayId, ui.sess.w);
     put('SESSIONS', { session_id: s.session_id, [d.sessfield]: el.value || (d.sessfield === 'date' ? todayLocal() : null) }); changed(false); return;
   }
+  if (d.pz != null) { const list = painZones(); if (!el.value.trim()) { el.value = list[+d.pz] || ''; return; } list[+d.pz] = el.value; savePainZones(list); render(); return; }
   if (d.max) { const v = num(el.value); if (v == null) return; put('PROFILE', { key: 'ref_max.' + d.max, value: String(v) }); changed(false); render(); return; }
   if (el.id === 'f-rweeks' && ui.modal && ui.modal.type === 'routine') { readRoutineDraft(); renderModal(); return; }
   if (el.id === 'f-ex' && el.value === '__new' && ui.modal && ui.modal.type === 'rex') {

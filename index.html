@@ -29,6 +29,12 @@
     --tech-soft:rgba(91,138,147,.14);
     --rest:#565D64;
     --gold:#C9A227;
+    --r-warmup:#5E9A5B;
+    --r-main:#C9472B;
+    --r-secondary:#B85C9E;
+    --r-skill:#4F8F9A;
+    --r-accessory:#6F7FC4;
+    --r-extra:#7A828A;
   }
   @media (prefers-color-scheme: light){
     :root:not([data-theme="dark"]){
@@ -151,10 +157,19 @@
   .panel{ background:var(--surface); border:1px solid var(--line); border-radius:3px; padding:14px 16px; margin-top:14px; }
   .panel h3{ margin:0 0 6px; font:600 20px/1.1 "Barlow Condensed",sans-serif; }
 
-  .block{ background:var(--surface); border:1px solid var(--line); border-left:3px solid var(--rest); border-radius:3px;
-    padding:14px 14px; margin-bottom:12px; }
-  .block.main{ border-left-color:var(--iron); }
-  .block.technique, .block.mobility, .block.skill{ border-left-color:var(--tech); }
+  .block{ --rc:var(--r-accessory); }
+  div.block{ background:var(--surface); border:1px solid var(--line); border-left:5px solid var(--rc); border-radius:3px;
+    padding:12px 14px 14px; margin-bottom:12px; }
+  @supports (background:color-mix(in srgb, red 10%, white)){
+    div.block{ background:color-mix(in srgb, var(--rc) 13%, var(--surface)); border-color:color-mix(in srgb, var(--rc) 40%, var(--line)); border-left-color:var(--rc); }
+    .rtag{ color:color-mix(in srgb, var(--rc) 65%, var(--text)) !important; }
+  }
+  .g-warmup{ --rc:var(--r-warmup); } .g-main{ --rc:var(--r-main); } .g-secondary{ --rc:var(--r-secondary); }
+  .g-skill{ --rc:var(--r-skill); } .g-accessory{ --rc:var(--r-accessory); } .g-extra{ --rc:var(--r-extra); }
+  .rtag{ display:flex; align-items:center; gap:6px; margin:0 0 4px; font-size:11px; font-weight:600; letter-spacing:.02em; color:var(--text-muted); }
+  .rtag::before, .lgitem::before{ content:''; width:9px; height:9px; border-radius:2px; background:var(--rc); flex:none; }
+  .rlegend{ display:flex; flex-wrap:wrap; gap:6px 14px; margin:2px 0 12px; font-size:12px; color:var(--text-muted); }
+  .lgitem{ display:flex; align-items:center; gap:6px; }
   .blockhead{ display:flex; align-items:flex-start; gap:10px; }
   .bname{ flex:1; font:600 20px/1.15 "Barlow Condensed",sans-serif; }
   .presc{ font-size:13px; line-height:1.45; color:var(--text-muted); margin:6px 0 0; }
@@ -268,11 +283,22 @@ const REX = 'ROUTINE_EXERCISES';
 const MAIN_LIFTS = [['back_squat','Sentadilla', null], ['weighted_pullup','Dominada +', null], ['weighted_dip','Fondo +', null], ['muscle_up','Muscle up +', 0]];
 function mainMax(id) { const v = refMax(id); if (v != null) return v; const m = MAIN_LIFTS.find((x) => x[0] === id); return m ? m[2] : null; }
 const DAYTYPE_LABEL = { heavy:'Pesado', tech:'Técnica', rest:'Descanso' };
-const ROLES = [['main','Principal'], ['secondary','Secundario'], ['accessory','Accesorio'], ['technique','Técnica'], ['mobility','Movilidad'], ['skill','Skill']];
+const ROLES = [['warmup','Calentamiento'], ['main','Principal'], ['secondary','Secundario'], ['accessory','Accesorio'], ['technique','Técnica'], ['mobility','Movilidad'], ['skill','Skill']];
 const EX_TYPES = [['main','Principal'], ['variant','Variante'], ['accessory','Accesorio'], ['technique','Técnica'], ['mobility','Movilidad'], ['skill','Skill']];
 const LOAD_MODES = [['barbell','Barra (peso total)'], ['added_weight','Lastre (peso corporal + kg)'], ['external','Carga externa'], ['bodyweight','Peso corporal'], ['time','Por tiempo']];
 const LOAD_TYPES = [['','Sin carga fija'], ['pct','% del máximo'], ['kg','kg'], ['added_kg','Lastre (kg)'], ['bodyweight','Peso corporal'], ['backoff','Back-off (% menos que el top)']];
 const SET_TYPES = [['working','Efectiva'], ['warmup','Aprox.'], ['top','Top'], ['backoff','Back-off'], ['amrap','AMRAP'], ['test','Test'], ['emom','EMOM'], ['cluster','Cluster']];
+/* Grupos de color de las tarjetas al registrar (el rol de cada prescripción decide el grupo). */
+const ROLE_GROUPS = [
+  ['warmup', 'Calentamiento y movilidad', ['warmup', 'mobility']],
+  ['main', 'Principal', ['main']],
+  ['secondary', 'Secundario', ['secondary']],
+  ['skill', 'Técnica / skill', ['technique', 'skill']],
+  ['accessory', 'Accesorio', ['accessory']],
+  ['extra', 'Extra (sin prescripción)', ['extra']]
+];
+function roleGroup(role) { const g = ROLE_GROUPS.find((x) => x[2].indexOf(role) !== -1); return g || ROLE_GROUPS[4]; }
+let legendUsed = null;
 const CLUSTER_REST_SEC = 30;          // pausa fija entre mini-bloques de un cluster
 const E1RM_MAX_RIR = 3;               // el e1RM solo usa series con RIR 3 o menos
 const TOTAL_LOAD_IDS = new Set(['weighted_pullup', 'weighted_dip', 'muscle_up']);   // % y e1RM sobre carga total
@@ -1138,7 +1164,7 @@ function hero() {
     '<p class="footnote">Máximos de referencia estimados con Epley. En dominadas, fondos y muscle up el porcentaje se calcula sobre peso corporal + lastre. Editalos cuando tengas una marca real o retestees al final del bloque.</p></header>';
 }
 function rexLine(r, date) {
-  const cls = r.role === 'main' ? 'main' : r.role === 'skill' ? 'mu' : (r.role === 'technique' || r.role === 'mobility') ? 'extra' : '';
+  const cls = r.role === 'main' ? 'main' : r.role === 'skill' ? 'mu' : (r.role === 'technique' || r.role === 'mobility' || r.role === 'warmup') ? 'extra' : '';
   return '<div class="exline ' + cls + '"><span class="exname"><span class="exlink" data-act="ex" data-id="' + esc(r.exercise_id) + '">' + esc(exName(r.exercise_id)) + '</span>' +
     (r.notes ? '<span class="exnote">' + esc(r.notes) + '</span>' : '') + '</span><span class="exspec">' + specHtml(r, date) + '</span></div>';
 }
@@ -1207,7 +1233,8 @@ function blockHtml(rex, sets, key, s, exFallback) {
   const ex = exercise(exId); const mode = ex ? ex.load_mode : 'external';
   const timeBased = (rex && rex.unit === 's') || mode === 'time';
   const role = rex ? rex.role : 'extra';
-  let h = '<div class="block ' + esc(role) + '"><div class="blockhead"><span class="bname exlink" data-act="ex" data-id="' + esc(exId) + '">' + esc(exName(exId)) + '</span>' +
+  const grp = roleGroup(role); if (legendUsed) legendUsed.add(grp[0]);
+  let h = '<div class="block g-' + grp[0] + '"><div class="rtag">' + esc(grp[1]) + '</div><div class="blockhead"><span class="bname exlink" data-act="ex" data-id="' + esc(exId) + '">' + esc(exName(exId)) + '</span>' +
     (rex ? '<button class="btn sm ghost" data-act="sub" data-rex="' + esc(rex.rex_id) + '">Cambiar hoy</button>' : '') + '</div>';
   if (rex) {
     const p = specHtml(rex, s ? s.date : null, { sessionId: s ? s.session_id : null, exId });
@@ -1232,6 +1259,7 @@ function viewSession() {
     '<div class="row2"><label class="field">Fecha<input type="date" data-sessfield="date" value="' + esc(s ? s.date : todayLocal()) + '"></label>' +
     '<div class="field">Estado<span class="statetxt">' + (done ? 'Finalizado' : s ? 'En curso' : 'Sin empezar') + '</span></div></div>';
   h += painPanel(s);
+  legendUsed = new Set(); h += '%%LEYENDA%%';
   rexs.forEach((r) => { h += blockHtml(r, sets.filter((x) => x.rex_id === r.rex_id), key, s); });
   const rexIds = new Set(rexs.map((r) => r.rex_id)); const groups = {}; const order = [];
   sets.filter((x) => !rexIds.has(x.rex_id)).forEach((x) => { const k = x.rex_id ? 'r:' + x.rex_id : 'x:' + x.exercise_id; if (!groups[k]) { groups[k] = []; order.push(k); } groups[k].push(x); });
@@ -1245,7 +1273,9 @@ function viewSession() {
   h += '<label class="field" style="margin-top:14px">Notas de la sesión<textarea rows="3" data-sessfield="notes" placeholder="Sensaciones, molestias, contexto…">' + esc((s && s.notes) || '') + '</textarea></label>';
   if (d.cue) h += '<p class="cue">' + esc(d.cue) + '</p>';
   h += done ? '<button class="btn block" data-act="reopen">Reabrir entrenamiento</button>' : '<button class="btn block primary" data-act="finish">Finalizar entrenamiento</button>';
-  return h;
+  const used = legendUsed; legendUsed = null;
+  const legend = ROLE_GROUPS.filter((g) => used.has(g[0])).map((g) => '<span class="lgitem g-' + g[0] + '">' + esc(g[1]) + '</span>').join('');
+  return h.replace('%%LEYENDA%%', legend ? '<div class="rlegend" aria-label="Referencia de colores">' + legend + '</div>' : '');
 }
 
 function chartSvg(points, series) {

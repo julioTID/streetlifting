@@ -259,6 +259,12 @@
   .sheetbtns .btn{ flex:1; }
   .msg{ font-size:13px; color:var(--text-muted); margin:10px 0 0; line-height:1.5; }
   .msg.err{ color:var(--iron); }
+  .filebtn{ position:relative; text-align:center; margin-top:0; }
+  .filebtn input{ position:absolute; inset:0; opacity:0; cursor:pointer; width:100%; }
+  .filebtn:focus-within{ outline:2px solid var(--text); outline-offset:2px; }
+  .filebox{ display:flex; align-items:center; gap:10px; padding:10px 12px; background:var(--surface-2); border-radius:3px; font-size:13px; color:var(--text-muted); }
+  .filebox span{ flex:1; min-width:0; overflow-wrap:anywhere; }
+  .filebox b{ color:var(--text); }
   .msglist{ margin:6px 0 0; padding-left:18px; font-size:12px; line-height:1.5; color:var(--text-muted); }
   .msglist.err{ color:var(--iron); }
   pre.summary{ white-space:pre-wrap; font-size:12px; background:var(--surface-2); padding:10px; border-radius:3px; max-height:40vh; overflow:auto; }
@@ -1123,6 +1129,7 @@ function buildSummary() {
     if (best) L.push('  ' + ex.name + ': ' + (isAdded(ex.exercise_id) ? '+' : '') + fmt(Math.round(best.v * 10) / 10) + ' kg (' + best.d + ')');
   });
   L.push(''); L.push('FORMATO PARA IMPORTAR EL PRÓXIMO BLOQUE EN LA APP');
+  L.push('ENTREGA: mandá el bloque como un ARCHIVO .json descargable (no solo como texto en el chat): en el celular, copiar y pegar corta los bloques largos. La app lo importa con "Elegir archivo".');
   L.push('JSON: {"format":"streetlifting-block-v1","tables":{...}}. IDs nuevos y únicos en cada bloque (ej. rtn_b3, day_b3_1, rex_b3_d1_01_w1); nunca reutilizar IDs de bloques anteriores.');
   L.push('Para MODIFICAR la rutina activa: mandá la rutina completa con los mismos IDs (su fila de ROUTINES + todos sus días + todas sus prescripciones). Lo que no venga en el bloque se quita solo (sin borrar historial). Si mandás solo algunas filas sin los días, se actualizan esas y no se quita nada.');
   L.push('ROUTINES: routine_id, name, weeks (entero de 1 a 16, la duración real del bloque), week_labels (una etiqueta por semana separadas por "|", tantas como weeks), status ("active"), start_date (YYYY-MM-DD, primer día de la semana 1: la app calcula la semana actual con ella), notes');
@@ -1503,7 +1510,15 @@ function modalHtml(m) {
     return h;
   }
   if (m.type === 'import') {
-    let h = '<h3>Importar bloque</h3><label class="field">Pegá el bloque que te dio Claude<textarea id="f-import" rows="8" placeholder=\'{"format":"streetlifting-block-v1","tables":{…}}\'>' + esc(m.text || '') + '</textarea></label>';
+    let h = '<h3>Importar bloque</h3>';
+    if (m.fileName) {
+      h += '<div class="filebox"><span>Archivo: <b>' + esc(m.fileName) + '</b> · ' + fmt(Math.round((m.fileSize || 0) / 1024)) + ' KB</span><button class="btn sm ghost" data-act="import-clear">Quitar</button></div>';
+    } else {
+      h += '<label class="btn block primary filebtn">Elegir archivo del bloque (.json)<input id="f-import-file" type="file" accept=".json,.txt,application/json,text/plain"></label>' +
+        '<p class="msg" style="margin-top:6px">Recomendado para bloques largos: el celular corta los textos muy largos al copiar y pegar.</p>' +
+        '<label class="field" style="margin-top:12px">O pegá el bloque<textarea id="f-import" rows="6" placeholder=\'{"format":"streetlifting-block-v1","tables":{…}}\'>' + esc(m.text || '') + '</textarea></label>';
+    }
+    if (m.readErr) h += '<p class="msg err">' + esc(m.readErr) + '</p>';
     if (m.parsed && m.parsed.error) { const list = [].concat(m.parsed.error); h += '<p class="msg err">El bloque no se importó. Problemas encontrados:</p><ul class="msglist err">' + list.slice(0, 12).map((x) => '<li>' + esc(x) + '</li>').join('') + (list.length > 12 ? '<li>…y ' + (list.length - 12) + ' más.</li>' : '') + '</ul><p class="msg">Pegale estos errores al chat de entrenamiento junto con el resumen de la app (trae el formato correcto) para que lo corrija.</p>'; }
     if (m.parsed && !m.parsed.error) h += '<p class="msg">Listo para importar: ' + Object.entries(m.parsed.counts).map(([k, v]) => v + ' ' + k).join(', ') + '. La rutina activa actual pasa a "completada"; tu historial no se toca.</p>';
     if (m.parsed && m.parsed.removals && (m.parsed.removals.days.length || m.parsed.removals.rex.length)) {
@@ -1732,7 +1747,14 @@ document.addEventListener('click', async (e) => {
       break;
     }
     case 'import': openModal({ type: 'import' }); break;
-    case 'import-check': { const text = val('f-import'); openModal({ type: 'import', text, parsed: parseImport(text) }); break; }
+    case 'import-check': {
+      const m = ui.modal; const text = m.fileName ? m.text : val('f-import');
+      if (!String(text || '').trim()) { m.readErr = 'Elegí un archivo o pegá el bloque.'; renderModal(); return; }
+      const p = parseImport(text);
+      if (!m.fileName && p.error && /^No es un JSON válido/.test([].concat(p.error)[0]) && !String(text).trim().endsWith('}')) p.error = ['El texto pegado está incompleto (se cortó al copiar). Pedile el bloque al chat de entrenamiento como archivo .json y usá "Elegir archivo".'];
+      openModal(Object.assign({}, m, { type: 'import', text, parsed: p, readErr: null })); break;
+    }
+    case 'import-clear': openModal({ type: 'import' }); break;
     case 'import-apply': { const plan = applyImport(ui.modal.parsed); go('home'); openModal({ type: 'imported', plan }); break; }
     case 'check-data': openModal({ type: 'repair', plan: planRepair() }); break;
     case 'apply-repair': { applyRepair(ui.modal.plan); changed(true); const after = planRepair(); openModal({ type: 'repair', plan: after, done: true }); render(); break; }
@@ -1823,6 +1845,14 @@ document.addEventListener('change', (e) => {
   }
   if (d.pz != null) { const list = painZones(); if (!el.value.trim()) { el.value = list[+d.pz] || ''; return; } list[+d.pz] = el.value; savePainZones(list); render(); return; }
   if (d.max) { const v = num(el.value); if (v == null) return; put('PROFILE', { key: 'ref_max.' + d.max, value: String(v) }); changed(false); render(); return; }
+  if (el.id === 'f-import-file' && ui.modal && ui.modal.type === 'import') {
+    const f = el.files && el.files[0]; if (!f) return;
+    if (f.size > 5 * 1024 * 1024) { ui.modal.readErr = 'El archivo es demasiado grande (más de 5 MB).'; renderModal(); return; }
+    const rd = new FileReader();
+    rd.onload = () => { const text = String(rd.result || '').replace(/^\uFEFF/, ''); openModal({ type: 'import', fileName: f.name, fileSize: f.size, text, parsed: parseImport(text) }); };
+    rd.onerror = () => { ui.modal.readErr = 'No se pudo leer el archivo. Probá de nuevo.'; renderModal(); };
+    rd.readAsText(f, 'utf-8'); return;
+  }
   if (el.id === 'f-rweeks' && ui.modal && ui.modal.type === 'routine') { readRoutineDraft(); renderModal(); return; }
   if (el.id === 'f-ex' && el.value === '__new' && ui.modal && ui.modal.type === 'rex') {
     const draft = readRexForm(); ui.modal.draft = draft;

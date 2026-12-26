@@ -866,9 +866,16 @@ const IMPORT_FIELDS = {
 const codesOf = (list) => list.map((x) => x[0]).filter(Boolean);
 const normName = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 /* Valida el bloque contra el formato de la app ANTES de importar: si algo no encaja, no se importa nada. */
+/* Campos que definen una prescripción: si cambian en una fila ya entrenada, cambiaría lo que se ve de esa sesión. */
+const REX_CORE = ['day_id', 'exercise_id', 'week_from', 'week_to', 'sets', 'reps', 'unit', 'load_type', 'load_value', 'pct_of', 'format', 'rir'];
+const rexHasSets = (id) => rows('SETS').some((x) => x.rex_id === id);
+function rexCoreChanged(cur, r) { const n = (v) => (v == null ? '' : String(v).trim()); return REX_CORE.some((k) => k in r && n(cur[k]) !== n(r[k])); }
 function parseImport(text) {
   let o; try { o = JSON.parse(text); } catch (e) { return { error: 'No es un JSON válido.' }; }
-  const tables = o && o.tables;
+  if (!o || typeof o !== 'object') return { error: 'No es un JSON válido.' };
+  const mode = o.mode == null || o.mode === '' || o.mode === 'full' ? 'full' : String(o.mode);
+  if (['full', 'from_week', 'patch'].indexOf(mode) === -1) return { error: 'mode debe ser "from_week", "patch" o no venir (bloque completo).' };
+  const tables = o.tables == null && mode === 'patch' ? {} : o.tables;
   if (!tables || typeof tables !== 'object') return { error: 'Falta la clave "tables".' };
   const errors = []; const warnings = []; const out = {};
   const E = (m) => { if (errors.indexOf(m) === -1) errors.push(m); };
@@ -885,6 +892,21 @@ function parseImport(text) {
     if (unknown.size) warnings.push(t + ': se ignoran los campos ' + Array.from(unknown).join(', ') + '.');
   }
   if (errors.length) return { error: errors, warnings };
+  /* Modos parciales: solo lo nuevo de una rutina que ya existe. */
+  const partial = mode !== 'full';
+  const PR = partial ? o.routine_id : null;
+  const rtCur = PR ? db.tables.ROUTINES[PR] : null;
+  if (partial && (!rtCur || rtCur.deleted_at)) return { error: ['routine_id "' + (PR || '') + '" no es una rutina existente. Para una rutina nueva, mandá el bloque completo (sin "mode").'], warnings };
+  if (partial) {
+    (out.ROUTINE_DAYS || []).forEach((d) => { const cd = db.tables.ROUTINE_DAYS[d.day_id]; if (d.routine_id == null && cd) d.routine_id = cd.routine_id; if (d.routine_id == null) d.routine_id = PR; });
+    (out.ROUTINES || []).forEach((r) => { if (r.routine_id !== PR) E('Rutina ' + r.routine_id + ': en modo ' + mode + ' solo se puede tocar la rutina ' + PR + '.'); });
+    (out.ROUTINE_DAYS || []).forEach((d) => { if (d.routine_id !== PR) E('Día ' + d.day_id + ': en modo ' + mode + ' solo se pueden tocar días de la rutina ' + PR + '.'); });
+  }
+  const rtRowB = partial ? (out.ROUTINES || []).find((r) => r.routine_id === PR) : null;
+  const Wn = rtRowB && Number.isInteger(rtRowB.weeks) ? rtRowB.weeks : (rtCur ? routineWeeks(rtCur) : null);
+  const N = mode === 'from_week' ? o.from_week : null;
+  if (mode === 'from_week' && (!Number.isInteger(N) || N < 1 || N > Wn)) E('from_week debe ser una semana entre 1 y ' + Wn + '.');
+  if (o.remove != null && mode !== 'patch') E('"remove" solo se usa con mode "patch".');
   const inBlock = (t) => new Map((out[t] || []).map((r) => [r[PK[t]], r]));
   const EXb = inBlock('EXERCISES'), RTb = inBlock('ROUTINES'), DYb = inBlock('ROUTINE_DAYS');
   const junk = new Set(planRepair().exercises.map((e) => e.exercise_id));
@@ -901,10 +923,12 @@ function parseImport(text) {
   });
   (out.ROUTINES || []).forEach((r) => {
     const tag = 'Rutina ' + r.routine_id + ': ';
-    if (['active', 'completed', 'draft'].indexOf(r.status) === -1) E(tag + 'falta status ("active" para que se muestre).');
-    if (!Number.isInteger(r.weeks) || r.weeks < 1 || r.weeks > 16) E(tag + 'weeks debe ser un número entero entre 1 y 16.');
+    const keep = partial && r.routine_id === PR;
+    if (!(keep && r.status == null) && ['active', 'completed', 'draft'].indexOf(r.status) === -1) E(tag + 'falta status ("active" para que se muestre).');
+    if (!(keep && r.weeks == null) && (!Number.isInteger(r.weeks) || r.weeks < 1 || r.weeks > 16)) E(tag + 'weeks debe ser un número entero entre 1 y 16.');
     if (r.start_date != null && r.start_date !== '' && !normDate(r.start_date)) E(tag + 'start_date debe tener formato YYYY-MM-DD.');
-    if (Number.isInteger(r.weeks) && r.week_labels != null) { const nl = String(r.week_labels).split('|').length; if (nl !== r.weeks) warnings.push(tag + 'trae ' + nl + ' etiquetas de semana para ' + r.weeks + ' semanas.'); }
+    const wl = Number.isInteger(r.weeks) ? r.weeks : (keep ? Wn : null);
+    if (wl != null && r.week_labels != null) { const nl = String(r.week_labels).split('|').length; if (nl !== wl) warnings.push(tag + 'trae ' + nl + ' etiquetas de semana para ' + wl + ' semanas.'); }
     const cur = db.tables.ROUTINES[r.routine_id];
     if (cur && Number.isInteger(r.weeks) && r.weeks < routineWeeks(cur)) {
       const busy = weeksWithSessions(r.routine_id, r.weeks);
@@ -915,9 +939,9 @@ function parseImport(text) {
   (out.ROUTINE_DAYS || []).forEach((d) => {
     const tag = 'Día ' + d.day_id + ': ';
     if (!RTb.has(d.routine_id) && !db.tables.ROUTINES[d.routine_id]) E(tag + 'la rutina ' + d.routine_id + ' no existe.');
-    if (!Number.isInteger(d.day_index)) E(tag + 'falta day_index (número de día).');
-    if (['heavy', 'tech', 'rest'].indexOf(d.type) === -1) E(tag + 'type debe ser heavy, tech o rest.');
-    const cur = db.tables.ROUTINE_DAYS[d.day_id];
+    const cur = db.tables.ROUTINE_DAYS[d.day_id]; const keepD = partial && cur && !cur.deleted_at;
+    if (!(keepD && d.day_index == null) && !Number.isInteger(d.day_index)) E(tag + 'falta day_index (número de día).');
+    if (!(keepD && d.type == null) && ['heavy', 'tech', 'rest'].indexOf(d.type) === -1) E(tag + 'type debe ser heavy, tech o rest.');
     if (cur && cur.routine_id !== d.routine_id) E(tag + 'ese ID ya lo usa otra rutina. Cada bloque necesita IDs nuevos.');
   });
   const refs = new Set(rows('PROFILE').concat(out.PROFILE || []).map((p) => p.key).filter((k) => String(k).indexOf('ref_max.') === 0).map((k) => k.slice(8)));
@@ -949,14 +973,72 @@ function parseImport(text) {
     }
     const cur = db.tables[REX][r.rex_id];
     if (cur && day) { const cd = db.tables.ROUTINE_DAYS[cur.day_id]; if (cd && cd.routine_id !== day.routine_id) E(tag + 'ese ID ya lo usa otra rutina. Cada bloque necesita IDs nuevos.'); }
+    if (partial && day && day.routine_id !== PR) E(tag + 'el día ' + r.day_id + ' no es de la rutina ' + PR + '.');
+    if (mode === 'from_week' && Number.isInteger(N) && Number.isInteger(r.week_from)) {
+      if (r.week_from < N) E(tag + 'empieza en la semana ' + r.week_from + ', antes de from_week (' + N + '). Las semanas anteriores ya están guardadas: no hace falta mandarlas.');
+      else if (cur && !cur.deleted_at && (cur.week_from || 1) < N) E(tag + 'ese ID es de una prescripción que empezó antes de la semana ' + N + '. Usá un ID nuevo para la versión nueva.');
+    }
+    if (mode === 'patch' && cur && !cur.deleted_at && rexHasSets(cur.rex_id) && rexCoreChanged(cur, r)) E(tag + 'ya tiene series registradas y no se cambia en su lugar, para no alterar lo que entrenaste. Para cambiarla desde una semana en adelante, usá mode "from_week".');
   });
   if (serverBelow(2) && (out.ROUTINE_EXERCISES || []).some((r) => r.format)) warnings.push('Este bloque trae EMOM: las prescripciones se ven en la app, pero no se van a guardar en el Sheet hasta que actualices Code.gs a la versión 2.');
   if ((out.ROUTINES || []).length && !(out.ROUTINES || []).some((r) => r.status === 'active')) warnings.push('Ninguna rutina viene como "active": se importa, pero no se va a mostrar.');
+  /* patch: quitar filas puntuales */
+  const rem = { rex: [], days: [] };
+  if (mode === 'patch' && o.remove != null) {
+    if (typeof o.remove !== 'object' || Array.isArray(o.remove)) E('"remove" debe ser un objeto: {"ROUTINE_EXERCISES": [ids], "ROUTINE_DAYS": [ids]}.');
+    else for (const t in o.remove) {
+      if (t !== REX && t !== 'ROUTINE_DAYS') { E('remove: solo se puede quitar de ROUTINE_EXERCISES o ROUTINE_DAYS.'); continue; }
+      if (!Array.isArray(o.remove[t])) { E('remove.' + t + ' debe ser una lista de IDs.'); continue; }
+      o.remove[t].forEach((id) => {
+        const row = db.tables[t][id]; const rid = row ? (t === REX ? (db.tables.ROUTINE_DAYS[row.day_id] || {}).routine_id : row.routine_id) : null;
+        if (!row || row.deleted_at) warnings.push('remove: ' + id + ' no existe o ya estaba quitado.');
+        else if (rid !== PR) E('remove: ' + id + ' no es de la rutina ' + PR + '.');
+        else if ((out[t] || []).some((x) => x[PK[t]] === id)) E('remove: ' + id + ' también viene en tables: elegí una de las dos.');
+        else (t === REX ? rem.rex : rem.days).push(id);
+      });
+    }
+  }
   if (errors.length) return { error: errors, warnings };
+  /* from_week: lo anterior a N queda igual; de N en adelante manda el bloque. */
+  const fw = { drop: [], clamp: [], renamed: 0 };
+  if (mode === 'from_week') {
+    (out[REX] || []).forEach((r) => {
+      const cur = db.tables[REX][r.rex_id];
+      if (cur && !cur.deleted_at && rexHasSets(cur.rex_id) && rexCoreChanged(cur, r)) { r.rex_id = r.rex_id + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); fw.renamed++; }
+    });
+    const blockIds = new Set((out[REX] || []).map((r) => r.rex_id)); const dayIds = routineDayIds(PR); const oldW = routineWeeks(rtCur);
+    rows(REX).forEach((r) => {
+      if (!dayIds.has(r.day_id) || blockIds.has(r.rex_id)) return;
+      const f = r.week_from || 1, t = r.week_to == null ? oldW : r.week_to;
+      if (f >= N) fw.drop.push(r.rex_id); else if (t >= N) fw.clamp.push(r.rex_id);
+    });
+    const busy = weeksWithSessions(PR, N - 1);
+    if (busy.length) warnings.push('Ya registraste entrenamientos en la semana ' + busy.join(', ') + ': esas sesiones conservan la prescripción con la que entrenaste.');
+  }
+  /* bloque completo sobre una rutina existente: avisar si cambia algo ya entrenado */
+  if (mode === 'full') {
+    const touched = (out[REX] || []).filter((r) => { const cur = db.tables[REX][r.rex_id]; return cur && !cur.deleted_at && rexHasSets(cur.rex_id) && rexCoreChanged(cur, r); });
+    if (touched.length) warnings.push('Cambia ' + touched.length + ' prescripción(es) que ya entrenaste: tus series no cambian, pero esas sesiones se van a mostrar con la prescripción nueva. Para evitarlo, pedí los cambios con mode "from_week".');
+  }
+  /* partial: semanas que quedarían vacías (desde from_week, o desde la semana actual en patch) */
+  if (partial) {
+    const dropS = new Set(fw.drop.concat(rem.rex)); const clampS = new Set(fw.clamp); const remD = new Set(rem.days);
+    const days = {}; rows('ROUTINE_DAYS').filter((d) => d.routine_id === PR && !remD.has(d.day_id)).forEach((d) => { days[d.day_id] = d; });
+    (out.ROUTINE_DAYS || []).forEach((d) => { days[d.day_id] = Object.assign({}, days[d.day_id] || {}, d); });
+    const byId = {};
+    rows(REX).forEach((r) => { if (days[r.day_id] && !dropS.has(r.rex_id)) byId[r.rex_id] = Object.assign({}, r, clampS.has(r.rex_id) ? { week_to: N - 1 } : {}); });
+    (out[REX] || []).forEach((r) => { byId[r.rex_id] = r; });
+    const w0 = mode === 'from_week' ? N : Math.min(Wn, currentWeek(rtCur)); const empty = [];
+    Object.values(days).filter((d) => d.type !== 'rest').sort((a, b) => (a.day_index || 0) - (b.day_index || 0)).forEach((d) => {
+      const miss = []; for (let w = w0; w <= Wn; w++) if (!Object.values(byId).some((r) => r.day_id === d.day_id && (r.week_from || 1) <= w && w <= (r.week_to || 99))) miss.push(w);
+      if (miss.length) empty.push('Día ' + d.day_index + ' (semana ' + miss.join(', ') + ')');
+    });
+    if (empty.length) warnings.push('Quedan sin ejercicios: ' + empty.join(', ') + '.');
+  }
   /* Bloque completo de una rutina que ya existe (fila de ROUTINES + sus días): lo que no venga en el bloque se quita.
      Se marca con deleted_at (nunca se borra), así el historial registrado sobre esas filas se conserva. */
   const removals = { days: [], rex: [] };
-  (out.ROUTINES || []).forEach((rt) => {
+  (mode === 'full' ? (out.ROUTINES || []) : []).forEach((rt) => {
     if (!db.tables.ROUTINES[rt.routine_id]) return;
     const blockDays = (out.ROUTINE_DAYS || []).filter((d) => d.routine_id === rt.routine_id);
     if (!blockDays.length) return;
@@ -970,7 +1052,7 @@ function parseImport(text) {
   /* Cambio de duración de una rutina existente: ajusta lo que el bloque no trae (alargar extiende la última semana, acortar recorta). */
   const resize = [];
   const removedRex = new Set(removals.rex);
-  (out.ROUTINES || []).forEach((rt) => {
+  (mode === 'from_week' ? [] : (out.ROUTINES || [])).forEach((rt) => {
     const cur = db.tables.ROUTINES[rt.routine_id]; if (!cur || !Number.isInteger(rt.weeks)) return;
     const oldN = routineWeeks(cur); if (rt.weeks === oldN) return;
     const skip = new Set((out.ROUTINE_EXERCISES || []).map((r) => r.rex_id).concat(removals.rex));
@@ -979,7 +1061,7 @@ function parseImport(text) {
     ops.drop.forEach((id) => removedRex.add(id));
   });
   /* Aviso: semanas que quedarían sin prescripciones en algún día de entrenamiento. */
-  (out.ROUTINES || []).forEach((rt) => {
+  (partial ? [] : (out.ROUTINES || [])).forEach((rt) => {
     if (!Number.isInteger(rt.weeks)) return;
     const blockDays = (out.ROUTINE_DAYS || []).filter((d) => d.routine_id === rt.routine_id);
     const days = blockDays.length ? blockDays : rows('ROUTINE_DAYS').filter((d) => d.routine_id === rt.routine_id);
@@ -996,7 +1078,8 @@ function parseImport(text) {
     if (empty.length) warnings.push('Quedan sin ejercicios: ' + empty.join(', ') + '.');
   });
   const counts = {}; for (const t in out) counts[t] = out[t].length;
-  return { tables: out, counts, warnings, removals, resize };
+  return { tables: out, counts, warnings, removals, resize, mode, routineId: PR, fromWeek: N,
+    fw: mode === 'from_week' ? fw : null, rem: mode === 'patch' ? rem : null };
 }
 
 /* ---------- Revisión automática de datos: ordena lo suelto sin tocar el Sheet a mano ----------
@@ -1087,6 +1170,8 @@ function applyImport(p) {
   if (newActive.length) rows('ROUTINES').forEach((r) => { if (r.status === 'active' && newActive.indexOf(r.routine_id) === -1) put('ROUTINES', { routine_id: r.routine_id, status: 'completed' }); });
   if (p.removals) { p.removals.rex.forEach((id) => softDelete(REX, id)); p.removals.days.forEach((id) => softDelete('ROUTINE_DAYS', id)); }
   (p.resize || []).forEach((x) => applyResize(x.ops));
+  if (p.fw) { p.fw.drop.forEach((id) => softDelete(REX, id)); p.fw.clamp.forEach((id) => put(REX, { rex_id: id, week_to: p.fromWeek - 1 })); }
+  if (p.rem) { p.rem.rex.forEach((id) => softDelete(REX, id)); p.rem.days.forEach((id) => softDelete('ROUTINE_DAYS', id)); }
   const plan = planRepair(); applyRepair(plan);
   ui.week = null; ui.editWeek = null;
   changed(true);
@@ -1131,9 +1216,14 @@ function buildSummary() {
   L.push(''); L.push('FORMATO PARA IMPORTAR EL PRÓXIMO BLOQUE EN LA APP');
   L.push('ENTREGA: mandá el bloque como un ARCHIVO .json descargable (no solo como texto en el chat): en el celular, copiar y pegar corta los bloques largos. La app lo importa con "Elegir archivo".');
   L.push('JSON: {"format":"streetlifting-block-v1","tables":{...}}. IDs nuevos y únicos en cada bloque (ej. rtn_b3, day_b3_1, rex_b3_d1_01_w1); nunca reutilizar IDs de bloques anteriores.');
-  L.push('Para MODIFICAR la rutina activa: mandá la rutina completa con los mismos IDs (su fila de ROUTINES + todos sus días + todas sus prescripciones). Lo que no venga en el bloque se quita solo (sin borrar historial). Si mandás solo algunas filas sin los días, se actualizan esas y no se quita nada.');
+  L.push('TRES FORMAS DE IMPORTAR (el historial de series ya está guardado en la app; un bloque es solo el plan):');
+  L.push('  1) Rutina NUEVA: bloque completo (sin "mode"), routine_id nuevo, todas sus semanas.');
+  L.push('  2) Cambiar la rutina activa DESDE UNA SEMANA (lo habitual): {"format":"streetlifting-block-v1","mode":"from_week","routine_id":"<id>","from_week":N,"tables":{...}}. Mandá SOLO las prescripciones con week_from ≥ N, todas las de esas semanas (cada fila con IDs nuevos). Las semanas anteriores a N no se mandan y quedan igual; lo de N en adelante que no venga se quita solo, y las filas que venían de antes y seguían después de N terminan en N−1. EXERCISES solo si hay ejercicios nuevos; ROUTINE_DAYS solo si cambia un nombre o indicación (alcanza con day_id y el campo que cambia); ROUTINES solo si cambian weeks, week_labels o notes ({routine_id, weeks, week_labels}).');
+  L.push('  3) AJUSTE PUNTUAL: {"format":"streetlifting-block-v1","mode":"patch","routine_id":"<id>","tables":{...filas nuevas o cambiadas...},"remove":{"ROUTINE_EXERCISES":["rex_id"]}}. No cambia prescripciones que ya tienen series registradas (para eso, from_week).');
+  const art = activeRoutine();
+  if (art) L.push('Rutina activa: routine_id ' + art.routine_id + ' · ' + routineWeeks(art) + ' semanas · semana actual ' + currentWeek(art) + ' · días: ' + routineDays(art.routine_id).map((d) => d.day_id + ' = ' + d.name).join(' | '));
   L.push('ROUTINES: routine_id, name, weeks (entero de 1 a 16, la duración real del bloque), week_labels (una etiqueta por semana separadas por "|", tantas como weeks), status ("active"), start_date (YYYY-MM-DD, primer día de la semana 1: la app calcula la semana actual con ella), notes');
-  L.push('Regla de semanas: en ROUTINE_EXERCISES, 1 ≤ week_from ≤ week_to ≤ weeks. Para alargar o acortar la rutina activa, cambiá weeks y mandá la rutina completa con los mismos IDs; si no se puede (por ejemplo, acortar por debajo de una semana ya entrenada), la app lo rechaza y explica por qué.');
+  L.push('Regla de semanas: en ROUTINE_EXERCISES, 1 ≤ week_from ≤ week_to ≤ weeks. Para alargar o acortar la rutina activa, mandá un from_week o un patch con {routine_id, weeks, week_labels} en ROUTINES; si no se puede (por ejemplo, acortar por debajo de una semana ya entrenada), la app lo rechaza y explica por qué.');
   L.push('ROUTINE_DAYS: day_id, routine_id, day_index (entero), name, type (heavy|tech|rest), cue (indicación técnica)');
   L.push('ROUTINE_EXERCISES: rex_id, day_id, exercise_id, week_from, week_to, position, role (' + codesOf(ROLES).join('|') + '), sets, reps (texto: "5", "8-10" o cluster "3+3+3"), unit (reps|s|m), load_type (pct|kg|added_kg|bodyweight|backoff|null), load_value, format (emom|null), pct_of (solo con pct: ' + rows('PROFILE').map((p) => p.key).filter((k) => k.indexOf('ref_max.') === 0).map((k) => k.slice(8)).join('|') + '), rir (texto), rest_sec, notes');
   L.push('EXERCISES (solo ejercicios nuevos): exercise_id, name, category, type (' + codesOf(EX_TYPES).join('|') + '), load_mode (' + codesOf(LOAD_MODES).join('|') + '), notes');
@@ -1520,7 +1610,12 @@ function modalHtml(m) {
     }
     if (m.readErr) h += '<p class="msg err">' + esc(m.readErr) + '</p>';
     if (m.parsed && m.parsed.error) { const list = [].concat(m.parsed.error); h += '<p class="msg err">El bloque no se importó. Problemas encontrados:</p><ul class="msglist err">' + list.slice(0, 12).map((x) => '<li>' + esc(x) + '</li>').join('') + (list.length > 12 ? '<li>…y ' + (list.length - 12) + ' más.</li>' : '') + '</ul><p class="msg">Pegale estos errores al chat de entrenamiento junto con el resumen de la app (trae el formato correcto) para que lo corrija.</p>'; }
-    if (m.parsed && !m.parsed.error) h += '<p class="msg">Listo para importar: ' + Object.entries(m.parsed.counts).map(([k, v]) => v + ' ' + k).join(', ') + '. La rutina activa actual pasa a "completada"; tu historial no se toca.</p>';
+    if (m.parsed && !m.parsed.error) {
+      const P = m.parsed; const rt = P.routineId ? db.tables.ROUTINES[P.routineId] : null; const cnt = Object.entries(P.counts).map(([k, v]) => v + ' ' + k).join(', ');
+      if (P.mode === 'from_week') h += '<p class="msg">Listo para importar: cambios desde la semana <b>' + P.fromWeek + '</b> de "' + esc(rt.name) + '". ' + (P.fromWeek > 1 ? 'Las semanas 1 a ' + (P.fromWeek - 1) + ' quedan como están. ' : '') + 'Entran ' + ((P.tables[REX] || []).length) + ' prescripciones' + (P.fw.drop.length ? ', se quitan ' + P.fw.drop.length + ' de la semana ' + P.fromWeek + ' en adelante' : '') + (P.fw.clamp.length ? ' y ' + P.fw.clamp.length + ' que seguían después terminan en la semana ' + (P.fromWeek - 1) : '') + '. Tu historial no se toca.</p>';
+      else if (P.mode === 'patch') h += '<p class="msg">Listo para importar: ajuste puntual de "' + esc(rt.name) + '" (' + (cnt || 'sin filas nuevas') + (P.rem.rex.length + P.rem.days.length ? '; se quitan ' + (P.rem.rex.length + P.rem.days.length) : '') + '). El resto de la rutina no cambia.</p>';
+      else h += '<p class="msg">Listo para importar: ' + cnt + '. La rutina activa actual pasa a "completada"; tu historial no se toca.</p>';
+    }
     if (m.parsed && m.parsed.removals && (m.parsed.removals.days.length || m.parsed.removals.rex.length)) {
       const rm = m.parsed.removals; const dayName = (id) => { const d = db.tables.ROUTINE_DAYS[id]; return d ? 'Día ' + d.day_index + ' — ' + d.name : id; };
       const items = rm.days.map((id) => 'Día completo: ' + dayName(id)).concat(rm.rex.filter((id) => rm.days.indexOf((db.tables[REX][id] || {}).day_id) === -1).map((id) => {
